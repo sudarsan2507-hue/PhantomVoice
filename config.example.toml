@@ -1,0 +1,36 @@
+# Copy to config.toml and edit. Every key is optional; these are the defaults.
+
+[model]
+name = "claude-opus-5"
+effort = "low"          # low | medium | high | xhigh | max
+
+[stt]
+model = "base.en"       # tiny.en, base.en, small.en, medium.en ...
+device = "cpu"
+compute_type = "int8"
+
+[tts]
+enabled = true
+voice = ""              # Windows SAPI voice name; empty = system default
+rate = 0                # -10 (slow) .. 10 (fast)
+
+[audio]
+samplerate = 16000
+channels = 1
+keep_recordings = false # true = keep the .wav files under data/audio
+
+[server]
+host = "0.0.0.0"        # 0.0.0.0 lets your phone reach it over the local network
+port = 8765
+
+[notify]
+speak_on_host = true    # say reminders out loud on this machine
+ntfy_topic = ""         # your private ntfy topic, e.g. "phantom-sudarsan-7fk2q9"
+ntfy_server = "https://ntfy.sh"
+
+[reminders]
+poll_seconds = 60
+lead_minutes = 60       # surface an item this long before it is due
+quiet_start = "23:00"   # no spoken reminders between quiet_start and quiet_end
+quiet_end = "07:00"
+repeat_minutes = 120    # don't re-surface the same item within this window

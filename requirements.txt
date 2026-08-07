@@ -1,0 +1,13 @@
+# Core — required
+anthropic>=0.40
+
+# Phone app — required for `phantom serve`
+fastapi>=0.115
+uvicorn>=0.30
+
+# Voice input — optional. Without these, `phantom note` (typed capture) still works.
+sounddevice>=0.4.6
+numpy>=1.26
+faster-whisper>=1.1
+
+# Text-to-speech uses Windows SAPI via PowerShell — no package needed.
