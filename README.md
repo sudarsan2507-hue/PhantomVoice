@@ -75,6 +75,15 @@ Open that on your phone (same wifi), then **browser menu → Add to Home screen*
 
 `python -m phantom pair` reprints the link any time.
 
+### Where speech becomes text
+
+Two paths, chosen by `stt.where` in `config.toml`:
+
+- **`"phone"`** (default) — the browser's own recogniser turns speech into text and sends the text up. Instant, uploads no audio, and needs no memory on the server. Worth knowing: Chrome does that recognition on **Google's** servers, so the audio leaves your device either way.
+- **`"server"`** — the phone uploads the recording and Whisper transcribes it here. Slower and it wants about a gigabyte of RAM, but your audio only ever reaches your own machine.
+
+The phone falls back to uploading on its own if its browser has no speech recognition, so nothing breaks either way.
+
 ### Unlocking the microphone on the phone
 
 Browsers refuse the microphone on a plain `http://` address. **Typing works immediately; voice needs a secure connection.** Two ways, pick one:
@@ -111,6 +120,48 @@ ntfy_topic = "phantom-sudarsan-7fk2q9"
 
 Reminder text leaves your machine to do this, which is why it's off until you set the topic.
 
+## Putting it somewhere that never sleeps
+
+The laptop version only reminds you while the laptop is awake. To be reminded during a lecture, it has to live somewhere else.
+
+[Fly.io](https://fly.io) runs this as-is — the same process, the same SQLite file, on a small persistent volume. There is a [Dockerfile](Dockerfile) and a [fly.toml](fly.toml) ready to go.
+
+```powershell
+winget install --id Fly.Flyctl
+fly auth signup
+fly launch --no-deploy            # keeps the settings in fly.toml
+fly volumes create phantom_data --size 1 --region bom
+
+fly secrets set ANTHROPIC_API_KEY="sk-ant-..."
+fly secrets set PHANTOM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(18))')"
+fly secrets set PHANTOM_NTFY_TOPIC="phantom-yourname-7fk2q9"
+
+fly deploy
+```
+
+Then open `https://<your-app>.fly.dev/?token=<the token you set>` on your phone.
+
+Two settings in `fly.toml` matter more than they look: `auto_stop_machines = false` and `min_machines_running = 1`. Fly's default is to sleep a machine when no requests arrive — which would stop the reminder loop, i.e. the entire point. Don't turn those back on.
+
+The hosted image deliberately leaves out Whisper, numpy and sounddevice, which is why 256MB is enough. Speech becomes text on the phone; `phantom listen` and audio upload stay laptop-only features.
+
+**Why not Vercel or Netlify?** They run serverless functions — no persistent disk for SQLite, and nothing stays alive between requests to run a 60-second reminder poll. An app whose job is to interrupt you cannot live somewhere that cannot keep time.
+
+### Configuring a hosted copy
+
+No `config.toml` in the image, so these environment variables override the defaults:
+
+| Variable | Sets |
+| --- | --- |
+| `PHANTOM_HOME` | where the database lives (`/data` on Fly) |
+| `PHANTOM_TOKEN` | the pairing token, instead of generating one on disk |
+| `PHANTOM_PORT` | the port to bind |
+| `PHANTOM_SPEAK` | `false` — nobody can hear the server's speakers |
+| `PHANTOM_STT` | `phone` or `server` |
+| `PHANTOM_NTFY_TOPIC` | the push topic |
+| `PHANTOM_MODEL` | which Claude model to use |
+| `PHANTOM_PUBLIC_URL` | what a push notification should open when tapped |
+
 ## What it decides for you
 
 - **What counts.** Thinking out loud is not a commitment. "I might learn CUDA sometime" is stored as an idea and never announced; "I need to submit the OS DA by Friday" is a deadline with a reminder attached.
@@ -128,6 +179,7 @@ That "when should I interrupt?" judgement is the actual hard part of this projec
 | [phantom/notify.py](phantom/notify.py) | reaching you: speech here, push to the phone |
 | [phantom/server.py](phantom/server.py) | the phone app's API and the reminder loop |
 | [phantom/web/](phantom/web/) | the installable phone app |
+| [Dockerfile](Dockerfile) · [fly.toml](fly.toml) | the hosted deployment |
 | [phantom/db.py](phantom/db.py) | SQLite storage |
 | [phantom/cli.py](phantom/cli.py) | commands |
 | [phantom/audio.py](phantom/audio.py) · [stt.py](phantom/stt.py) · [tts.py](phantom/tts.py) | mic, local transcription, system voice |
@@ -144,7 +196,7 @@ Your data lives in `data/` — `phantom.db`, the pairing token, and recordings i
 python -m unittest discover -s tests -t .
 ```
 
-37 tests, no API key needed — parsing, storage, reminder logic, and the whole HTTP surface with Claude stubbed out.
+48 tests, no API key needed — parsing, storage, reminder logic, config layering, and the whole HTTP surface with Claude stubbed out.
 
 ## License
 
