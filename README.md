@@ -41,12 +41,24 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-$env:ANTHROPIC_API_KEY = "sk-ant-..."   # or set it permanently in System Environment Variables
-
+copy .env.example .env      # then paste your API key into it
 python -m phantom init
+python -m phantom status    # shows what is wired up and what isn't
 ```
 
-Optionally `copy config.example.toml config.toml` and edit it. Every setting has a working default.
+### The key
+
+Phantom needs one model provider to understand what you say. Pick either, in `.env`:
+
+```ini
+PHANTOM_PROVIDER=groq
+GROQ_API_KEY=gsk_...
+```
+
+- **Groq** — free tier, very fast, defaults to `llama-3.3-70b-versatile`. Key from [console.groq.com/keys](https://console.groq.com/keys).
+- **Anthropic** — set `PHANTOM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`. Defaults to `claude-opus-5`. Better at the judgement calls; costs per use.
+
+`.env` is gitignored. A real environment variable always beats it, so `$env:GROQ_API_KEY` still works for a one-off. Every other setting lives in `config.example.toml` → `config.toml`, and has a working default.
 
 ## Using it from the laptop
 
@@ -132,7 +144,8 @@ fly auth signup
 fly launch --no-deploy            # keeps the settings in fly.toml
 fly volumes create phantom_data --size 1 --region bom
 
-fly secrets set ANTHROPIC_API_KEY="sk-ant-..."
+fly secrets set PHANTOM_PROVIDER="groq"
+fly secrets set GROQ_API_KEY="gsk_..."
 fly secrets set PHANTOM_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(18))')"
 fly secrets set PHANTOM_NTFY_TOPIC="phantom-yourname-7fk2q9"
 
@@ -159,7 +172,8 @@ No `config.toml` in the image, so these environment variables override the defau
 | `PHANTOM_SPEAK` | `false` — nobody can hear the server's speakers |
 | `PHANTOM_STT` | `phone` or `server` |
 | `PHANTOM_NTFY_TOPIC` | the push topic |
-| `PHANTOM_MODEL` | which Claude model to use |
+| `PHANTOM_PROVIDER` | `groq` or `anthropic` |
+| `PHANTOM_MODEL` | a specific model, instead of the provider's default |
 | `PHANTOM_PUBLIC_URL` | what a push notification should open when tapped |
 
 ## What it decides for you
@@ -174,7 +188,7 @@ That "when should I interrupt?" judgement is the actual hard part of this projec
 | File | Does |
 | --- | --- |
 | [phantom/pipeline.py](phantom/pipeline.py) | one utterance in, stored commitments out — shared by CLI and phone |
-| [phantom/extract.py](phantom/extract.py) | the Claude call: utterance → structured items |
+| [phantom/extract.py](phantom/extract.py) | the model call: utterance → structured items, Groq or Anthropic |
 | [phantom/scheduler.py](phantom/scheduler.py) | quiet hours, reminder timing, what to say |
 | [phantom/notify.py](phantom/notify.py) | reaching you: speech here, push to the phone |
 | [phantom/server.py](phantom/server.py) | the phone app's API and the reminder loop |
