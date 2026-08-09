@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
-
-import anthropic
 
 from .models import Extraction, Item
 
@@ -71,7 +70,11 @@ Rules:
 
 
 class ExtractionRefused(RuntimeError):
-    """Claude declined to process the utterance."""
+    """The model declined to process the utterance."""
+
+
+class ExtractionFailed(RuntimeError):
+    """The model answered with something that isn't the JSON we asked for."""
 
 
 def _parse_dt(value: str) -> datetime | None:
@@ -106,32 +109,116 @@ def parse_payload(payload: dict) -> Extraction:
     return Extraction(items=items, reply=(payload.get("reply") or "").strip())
 
 
-def extract(transcript: str, cfg: dict, now: datetime | None = None) -> Extraction:
-    """Send one utterance to Claude and return what it found."""
-    now = now or datetime.now()
-    client = anthropic.Anthropic()
+PROVIDERS: dict[str, dict] = {
+    "anthropic": {
+        "default_model": "claude-opus-5",
+        "key_env": "ANTHROPIC_API_KEY",
+        "console": "https://console.anthropic.com",
+    },
+    "groq": {
+        "default_model": "llama-3.3-70b-versatile",
+        "key_env": "GROQ_API_KEY",
+        "base_url": "https://api.groq.com/openai/v1",
+        "console": "https://console.groq.com/keys",
+    },
+}
 
-    context = (
+
+class MissingCredentials(RuntimeError):
+    """No API key for the configured provider."""
+
+    def __init__(self, provider: str, key_env: str, console: str):
+        self.provider = provider
+        self.key_env = key_env
+        super().__init__(
+            f"No {provider.title()} API key. Set {key_env} — get one at {console}."
+        )
+
+
+def provider_of(cfg: dict) -> str:
+    name = str(cfg["model"].get("provider", "anthropic")).strip().lower()
+    if name not in PROVIDERS:
+        raise ValueError(
+            f"Unknown provider {name!r}. Choose one of: {', '.join(sorted(PROVIDERS))}."
+        )
+    return name
+
+
+def model_for(cfg: dict) -> str:
+    """The configured model, or the provider's sensible default."""
+    chosen = str(cfg["model"].get("name", "")).strip()
+    return chosen or PROVIDERS[provider_of(cfg)]["default_model"]
+
+
+def _require_key(provider: str) -> str:
+    spec = PROVIDERS[provider]
+    key = os.environ.get(spec["key_env"], "").strip()
+    if not key:
+        raise MissingCredentials(provider, spec["key_env"], spec["console"])
+    return key
+
+
+def _context(transcript: str, now: datetime) -> str:
+    return (
         f"Current local time: {now:%Y-%m-%d %H:%M} ({now:%A}).\n\n"
         f"Utterance:\n{transcript}"
     )
 
+
+def _call_anthropic(transcript: str, cfg: dict, now: datetime) -> str:
+    """Claude, with the schema enforced server-side."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=_require_key("anthropic"))
     response = client.messages.create(
-        model=cfg["model"]["name"],
+        model=model_for(cfg),
         max_tokens=16000,
         system=SYSTEM,
         output_config={
             "effort": cfg["model"]["effort"],
             "format": {"type": "json_schema", "schema": SCHEMA},
         },
-        messages=[{"role": "user", "content": context}],
+        messages=[{"role": "user", "content": _context(transcript, now)}],
     )
-
     if response.stop_reason == "refusal":
         raise ExtractionRefused(
-            getattr(response.stop_details, "explanation", None)
-            or "the request was declined"
+            getattr(response.stop_details, "explanation", None) or "the request was declined"
         )
+    return next((b.text for b in response.content if b.type == "text"), "")
 
-    text = next((b.text for b in response.content if b.type == "text"), "")
-    return parse_payload(json.loads(text))
+
+def _call_groq(transcript: str, cfg: dict, now: datetime) -> str:
+    """Groq speaks the OpenAI dialect. JSON mode rather than a server-side schema,
+    since schema support varies by model — `parse_payload` is defensive anyway."""
+    from openai import OpenAI
+
+    client = OpenAI(
+        api_key=_require_key("groq"), base_url=PROVIDERS["groq"]["base_url"]
+    )
+    system = (
+        f"{SYSTEM}\n\nReply with JSON only, matching this schema exactly:\n"
+        f"{json.dumps(SCHEMA)}"
+    )
+    response = client.chat.completions.create(
+        model=model_for(cfg),
+        response_format={"type": "json_object"},
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": _context(transcript, now)},
+        ],
+    )
+    return response.choices[0].message.content or ""
+
+
+CALLERS = {"anthropic": _call_anthropic, "groq": _call_groq}
+
+
+def extract(transcript: str, cfg: dict, now: datetime | None = None) -> Extraction:
+    """Send one utterance to the configured model and return what it found."""
+    now = now or datetime.now()
+    text = CALLERS[provider_of(cfg)](transcript, cfg, now)
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ExtractionFailed(f"the model did not return JSON: {text[:200]}") from exc
+    return parse_payload(payload)

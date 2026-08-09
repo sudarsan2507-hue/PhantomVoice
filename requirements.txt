@@ -1,5 +1,6 @@
-# Core — required
+# Core — required. Both providers are small; pick which one runs in .env.
 anthropic>=0.40
+openai>=1.40
 
 # Phone app — required for `phantom serve`
 fastapi>=0.115

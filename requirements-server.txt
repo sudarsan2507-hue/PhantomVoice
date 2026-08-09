@@ -2,5 +2,6 @@
 # The laptop uses requirements.txt, which adds microphone and Whisper support.
 
 anthropic>=0.40
+openai>=1.40
 fastapi>=0.115
 uvicorn>=0.30

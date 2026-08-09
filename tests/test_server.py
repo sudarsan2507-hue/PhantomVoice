@@ -163,14 +163,14 @@ class ServerTests(unittest.TestCase):
             conn.close()
 
     def test_a_missing_api_key_is_explained_rather_than_a_500(self):
-        boom = TypeError("Could not resolve authentication method. Expected api_key")
+        boom = extract.MissingCredentials("groq", "GROQ_API_KEY", "https://console.groq.com/keys")
         with patch.object(extract, "extract", side_effect=boom):
             response = self.client.post(
                 "/api/capture", headers=self.auth, json={"text": "call Arun"}
             )
 
         self.assertEqual(response.status_code, 503)
-        self.assertIn("API key", response.json()["detail"])
+        self.assertIn("GROQ_API_KEY", response.json()["detail"])
         conn = db.connect()
         try:
             self.assertEqual(db.recent_captures(conn)[0].transcript, "call Arun")
@@ -184,11 +184,18 @@ class ServerTests(unittest.TestCase):
 
     # --- the reminder loop ---
 
+    def _always_awake(self) -> dict:
+        """Quiet hours would otherwise make these tests pass or fail by clock."""
+        awake = dict(self.cfg, reminders=dict(self.cfg["reminders"]))
+        awake["reminders"]["quiet_start"] = "00:00"
+        awake["reminders"]["quiet_end"] = "00:00"
+        return awake
+
     def test_a_tick_surfaces_a_due_item_from_a_worker_thread(self):
         """The loop runs its tick off the event loop, where a shared SQLite
         connection would be rejected. This is that path, end to end."""
         item_id = self._seed(remind_at=datetime.now() - timedelta(minutes=1))
-        app = server.create_app(self.cfg)
+        app = server.create_app(self._always_awake())
 
         with patch("phantom.notify.announce") as announced:
             surfaced = asyncio.run(asyncio.to_thread(app.state.tick, ""))
@@ -204,7 +211,7 @@ class ServerTests(unittest.TestCase):
 
     def test_a_tick_stays_quiet_when_nothing_is_due(self):
         self._seed(remind_at=datetime.now() + timedelta(hours=5))
-        app = server.create_app(self.cfg)
+        app = server.create_app(self._always_awake())
 
         with patch("phantom.notify.announce") as announced:
             surfaced = asyncio.run(asyncio.to_thread(app.state.tick, ""))

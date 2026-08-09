@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from datetime import datetime, timedelta
@@ -21,7 +22,10 @@ def _capture(conn, cfg, transcript: str, audio_path: str = "") -> int:
     try:
         result = pipeline.capture(conn, cfg, transcript, audio_path=audio_path)
     except extract.ExtractionRefused as exc:
-        print(f"  Claude declined to process that ({exc}). The transcript is saved.")
+        print(f"  The model declined to process that ({exc}). The transcript is saved.")
+        return 0
+    except extract.ExtractionFailed as exc:
+        print(f"  Couldn't read the model's answer ({exc}). The transcript is saved.")
         return 0
 
     for item in result.items:
@@ -141,6 +145,35 @@ def cmd_run(_args, cfg) -> int:
         conn.close()
 
 
+def cmd_status(_args, cfg) -> int:
+    """What is configured, and what still isn't."""
+    from . import notify
+
+    provider = extract.provider_of(cfg)
+    spec = extract.PROVIDERS[provider]
+    has_key = bool(os.environ.get(spec["key_env"], "").strip())
+
+    conn = db.connect()
+    try:
+        open_count = len(db.open_items(conn))
+        captures = len(db.recent_captures(conn, limit=10_000))
+    finally:
+        conn.close()
+
+    tick = lambda ok: "yes" if ok else "no"  # noqa: E731
+    print(f"  provider    {provider} ({spec['key_env']} set: {tick(has_key)})")
+    print(f"  model       {extract.model_for(cfg)}")
+    print(f"  database    {config.db_path()}")
+    print(f"  remembered  {open_count} open, {captures} captures")
+    print(f"  speech in   {cfg['stt']['where']}")
+    print(f"  speaks here {tick(cfg['notify']['speak_on_host'] and tts.available())}")
+    print(f"  phone push  {tick(notify.push_enabled(cfg))}")
+    print(f"  quiet hours {cfg['reminders']['quiet_start']}–{cfg['reminders']['quiet_end']}")
+    if not has_key:
+        print(f"\n  Put your key in .env as {spec['key_env']}=... — see {spec['console']}")
+    return 0
+
+
 def cmd_serve(args, cfg) -> int:
     from . import server  # imported here so the CLI works without FastAPI
 
@@ -196,6 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     subs = parser.add_subparsers(dest="command", required=True)
 
     subs.add_parser("init", help="create the database").set_defaults(func=cmd_init)
+    subs.add_parser("status", help="show what is configured").set_defaults(func=cmd_status)
 
     note = subs.add_parser("note", help="capture by typing instead of talking")
     note.add_argument("text", nargs="+")
@@ -244,13 +278,12 @@ def main(argv: list[str] | None = None) -> int:
     cfg = config.load()
     try:
         return args.func(args, cfg)
+    except extract.MissingCredentials as exc:
+        print(f"\n{exc}\n  $env:{exc.key_env} = \"...\"\n", file=sys.stderr)
+        return 1
     except Exception as exc:  # surface a readable message, not a traceback
         blob = f"{type(exc).__name__} {exc}".lower()
         if "authentication" in blob or "api_key" in blob or "api key" in blob:
-            print(
-                "\nNo Anthropic credentials found. Set your key and try again:\n"
-                '  $env:ANTHROPIC_API_KEY = "sk-ant-..."\n',
-                file=sys.stderr,
-            )
+            print(f"\nThe API rejected the key: {exc}\n", file=sys.stderr)
             return 1
         raise

@@ -1,8 +1,9 @@
 # Copy to config.toml and edit. Every key is optional; these are the defaults.
 
 [model]
-name = "claude-opus-5"
-effort = "low"          # low | medium | high | xhigh | max
+provider = "groq"       # groq | anthropic  (keys go in .env, not here)
+name = ""               # empty = the provider's default model
+effort = "low"          # anthropic only: low | medium | high | xhigh | max
 
 [stt]
 model = "base.en"       # tiny.en, base.en, small.en, medium.en ...
