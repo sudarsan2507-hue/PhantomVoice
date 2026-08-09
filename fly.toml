@@ -1,0 +1,35 @@
+# Fly.io deployment. `fly launch --no-deploy` will rewrite the app name;
+# everything else here is deliberate.
+
+app = "phantom-voice"
+primary_region = "bom"          # Mumbai — closest to you, so the app feels instant
+
+[build]
+
+[env]
+  PHANTOM_HOME = "/data"        # the mounted volume, so SQLite survives restarts
+  PHANTOM_PORT = "8080"
+  PHANTOM_SPEAK = "false"       # nobody is listening to the server's speakers
+  PHANTOM_STT = "phone"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_start_machines = true
+  auto_stop_machines = false    # the reminder loop must keep running
+  min_machines_running = 1      # ...even when nobody has the app open
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/healthz"
+
+[[mounts]]
+  source = "phantom_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

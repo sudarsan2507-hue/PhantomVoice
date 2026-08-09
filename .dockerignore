@@ -1,0 +1,12 @@
+.git/
+.venv/
+data/
+tests/
+config.toml
+*.wav
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+README.md
+requirements.txt
