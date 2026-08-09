@@ -153,6 +153,26 @@ class ServerTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_a_missing_api_key_is_explained_rather_than_a_500(self):
+        boom = TypeError("Could not resolve authentication method. Expected api_key")
+        with patch.object(extract, "extract", side_effect=boom):
+            response = self.client.post(
+                "/api/capture", headers=self.auth, json={"text": "call Arun"}
+            )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("API key", response.json()["detail"])
+        conn = db.connect()
+        try:
+            self.assertEqual(db.recent_captures(conn)[0].transcript, "call Arun")
+        finally:
+            conn.close()
+
+    def test_an_unexpected_error_is_not_disguised_as_a_key_problem(self):
+        with patch.object(extract, "extract", side_effect=ValueError("something else broke")):
+            with self.assertRaises(ValueError):
+                self.client.post("/api/capture", headers=self.auth, json={"text": "hi"})
+
     def test_audio_upload_rejects_an_unknown_format(self):
         response = self.client.post(
             "/api/capture/audio?ext=exe", headers=self.auth, content=b"x" * 100

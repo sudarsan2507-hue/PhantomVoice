@@ -139,6 +139,16 @@ def create_app(cfg: dict) -> FastAPI:
             result = pipeline.capture(conn, cfg, transcript)
         except extract.ExtractionRefused as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:
+            blob = f"{type(exc).__name__} {exc}".lower()
+            if "authentication" in blob or "api_key" in blob or "api key" in blob:
+                # The transcript is already stored, so nothing said is lost.
+                raise HTTPException(
+                    status_code=503,
+                    detail="Saved what you said, but the laptop has no Anthropic API key "
+                    "set, so I couldn't work out what it means yet.",
+                ) from exc
+            raise
         finally:
             conn.close()
         return {
