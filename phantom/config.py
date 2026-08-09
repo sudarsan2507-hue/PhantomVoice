@@ -8,7 +8,10 @@ from pathlib import Path
 
 DEFAULTS: dict = {
     "model": {"name": "claude-opus-5", "effort": "low"},
-    "stt": {"model": "base.en", "device": "cpu", "compute_type": "int8"},
+    # where: "phone" lets the browser transcribe and send text; "server" uploads
+    # audio for Whisper to handle here. The phone falls back to "server" on its own
+    # if its browser has no speech recognition.
+    "stt": {"where": "phone", "model": "base.en", "device": "cpu", "compute_type": "int8"},
     "tts": {"enabled": True, "voice": "", "rate": 0},
     "audio": {"samplerate": 16000, "channels": 1, "keep_recordings": False},
     "reminders": {
@@ -54,8 +57,16 @@ def web_dir() -> Path:
 
 
 def token() -> str:
-    """The shared secret the phone presents. Created once, then reused."""
+    """The shared secret the phone presents. Created once, then reused.
+
+    PHANTOM_TOKEN wins when set, which is how a hosted deployment gets one
+    without a writable disk to remember it on.
+    """
     import secrets
+
+    from_env = os.environ.get("PHANTOM_TOKEN", "").strip()
+    if from_env:
+        return from_env
 
     path = data_dir() / "token.txt"
     if path.exists():
@@ -67,17 +78,43 @@ def token() -> str:
     return fresh
 
 
+# Settings a hosted deployment has to set without a config file to edit.
+ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
+    "PHANTOM_PORT": ("server", "port", int),
+    "PHANTOM_MODEL": ("model", "name", str),
+    "PHANTOM_NTFY_TOPIC": ("notify", "ntfy_topic", str),
+    "PHANTOM_NTFY_SERVER": ("notify", "ntfy_server", str),
+    "PHANTOM_SPEAK": ("notify", "speak_on_host", bool),
+    "PHANTOM_STT": ("stt", "where", str),
+}
+
+
+def _coerce(raw: str, kind: type):
+    if kind is bool:
+        return raw.strip().lower() in ("1", "true", "yes", "on")
+    return kind(raw)
+
+
+def apply_env(cfg: dict, environ: dict | None = None) -> dict:
+    """Let environment variables win over the config file. Mutates and returns cfg."""
+    environ = os.environ if environ is None else environ
+    for name, (section, key, kind) in ENV_OVERRIDES.items():
+        raw = environ.get(name)
+        if raw is not None and str(raw).strip() != "":
+            cfg.setdefault(section, {})[key] = _coerce(str(raw), kind)
+    return cfg
+
+
 def load(path: Path | None = None) -> dict:
-    """Merge config.toml (if present) over DEFAULTS, one level deep."""
+    """DEFAULTS, then config.toml if present, then the environment."""
     cfg = {section: dict(values) for section, values in DEFAULTS.items()}
     path = path or project_root() / "config.toml"
-    if not path.exists():
-        return cfg
-    with path.open("rb") as f:
-        user = tomllib.load(f)
-    for section, values in user.items():
-        if isinstance(values, dict):
-            cfg.setdefault(section, {}).update(values)
-        else:
-            cfg[section] = values
-    return cfg
+    if path.exists():
+        with path.open("rb") as f:
+            user = tomllib.load(f)
+        for section, values in user.items():
+            if isinstance(values, dict):
+                cfg.setdefault(section, {}).update(values)
+            else:
+                cfg[section] = values
+    return apply_env(cfg)
