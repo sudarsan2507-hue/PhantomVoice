@@ -159,23 +159,109 @@ $("typed").onsubmit = async (event) => {
   }
 };
 
-/* ---------- voice ---------- */
+/* ---------- voice ----------
 
+   Two ways to turn speech into text:
+
+   "phone"  — the browser's own recogniser. Instant, uploads nothing, costs the
+              server no memory. Note that Chrome does the recognition on Google's
+              servers, so the audio leaves the device either way.
+   "server" — record here, upload the audio, let Whisper on the laptop do it.
+              Slower and heavier, but the audio only ever reaches your machine.
+
+   The server says which it prefers; we fall back if this browser can't oblige. */
+
+const Recogniser = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let mode = "server";
+let recogniser = null;
 let recorder = null;
 let chunks = [];
 let idleHint = "Hold to talk";
 
 const mic = $("mic");
 
-if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
-  mic.disabled = true;
-  idleHint = "Typing only on this connection";
+async function chooseMode() {
+  let preferred = "phone";
+  try {
+    preferred = (await api("/health")).stt || "phone";
+  } catch {
+    /* offline — the default is fine */
+  }
+  mode = preferred === "phone" && Recogniser ? "phone" : "server";
+
+  if (mode === "server" && (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)) {
+    mic.disabled = true;
+    idleHint = "Typing only on this connection";
+    banner(
+      "Your browser only allows the microphone on a secure connection. " +
+      "Typing works fine here — see the README for how to unlock voice on the phone."
+    );
+  }
   $("hint").textContent = idleHint;
-  banner(
-    "Your browser only allows the microphone on a secure connection. " +
-    "Typing works fine here — see the README for the two ways to unlock voice on the phone."
-  );
 }
+
+/* --- phone-side recognition --- */
+
+function startListening() {
+  if (recogniser) return;
+  recogniser = new Recogniser();
+  recogniser.lang = navigator.language || "en-IN";
+  recogniser.interimResults = true;
+  recogniser.continuous = false;
+
+  let finalText = "";
+  recogniser.onresult = (event) => {
+    let interim = "";
+    for (const result of event.results) {
+      if (result.isFinal) finalText += result[0].transcript;
+      else interim += result[0].transcript;
+    }
+    $("hint").textContent = (finalText + interim).trim() || "Listening…";
+  };
+  recogniser.onerror = (event) => {
+    toast(event.error === "not-allowed" ? "Microphone blocked" : `Speech error: ${event.error}`);
+  };
+  recogniser.onend = () => {
+    recogniser = null;
+    mic.classList.remove("recording");
+    const text = finalText.trim();
+    if (!text) {
+      $("hint").textContent = idleHint;
+      return;
+    }
+    sendText(text);
+  };
+
+  recogniser.start();
+  mic.classList.add("recording");
+  $("hint").textContent = "Listening…";
+  navigator.vibrate?.(15);
+}
+
+function stopListening() {
+  if (!recogniser) return;
+  $("hint").textContent = "Thinking…";
+  recogniser.stop();
+}
+
+async function sendText(text) {
+  mic.classList.add("busy");
+  try {
+    showResult(await api("/capture", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    }));
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    mic.classList.remove("busy");
+    $("hint").textContent = idleHint;
+  }
+}
+
+/* --- server-side recognition --- */
 
 async function startRecording() {
   if (recorder || mic.disabled) return;
@@ -232,10 +318,12 @@ async function send(blob) {
 
 mic.addEventListener("pointerdown", (event) => {
   event.preventDefault();
-  startRecording();
+  if (mic.disabled) return;
+  if (mode === "phone") startListening();
+  else startRecording();
 });
 ["pointerup", "pointercancel", "pointerleave"].forEach((name) =>
-  mic.addEventListener(name, stopRecording)
+  mic.addEventListener(name, () => (mode === "phone" ? stopListening() : stopRecording()))
 );
 
 /* ---------- boot ---------- */
@@ -244,6 +332,7 @@ if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+chooseMode();
 refresh();
 setInterval(refresh, 30000);
 document.addEventListener("visibilitychange", () => !document.hidden && refresh());
