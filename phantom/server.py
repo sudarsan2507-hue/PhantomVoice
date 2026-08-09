@@ -53,18 +53,24 @@ def create_app(cfg: dict) -> FastAPI:
     expected_token = config.token()
     click_url = ""  # filled in by serve(), once we know the address
 
+    def tick(click_url: str) -> list[Item]:
+        """One pass of the reminder check.
+
+        The connection is opened and closed inside this call because it runs on
+        a worker thread — SQLite refuses a connection handed over from another.
+        """
+        conn = db.connect()
+        try:
+            return scheduler.run_once(conn, cfg, None, click_url)
+        finally:
+            conn.close()
+
     async def reminder_loop() -> None:
         """Do the job `phantom run` does, without needing a second window."""
         interval = int(cfg["reminders"]["poll_seconds"])
         while True:
             try:
-                conn = db.connect()
-                try:
-                    await asyncio.to_thread(
-                        scheduler.run_once, conn, cfg, None, app.state.click_url
-                    )
-                finally:
-                    conn.close()
+                await asyncio.to_thread(tick, app.state.click_url)
             except Exception as exc:  # a bad tick must not kill the loop
                 print(f"  (reminder loop error: {exc})")
             await asyncio.sleep(interval)
@@ -77,6 +83,7 @@ def create_app(cfg: dict) -> FastAPI:
 
     app = FastAPI(title="Phantom Voice", lifespan=lifespan)
     app.state.click_url = click_url
+    app.state.tick = tick  # exposed so the loop's one pass can be tested directly
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
@@ -87,11 +94,17 @@ def create_app(cfg: dict) -> FastAPI:
                 return JSONResponse({"detail": "bad or missing token"}, status_code=401)
         return await call_next(request)
 
+    @app.get("/healthz")
+    def healthz() -> dict:
+        """Unauthenticated liveness check, for whatever platform is hosting this."""
+        return {"ok": True}
+
     @app.get("/api/health")
     def health() -> dict:
         return {
             "ok": True,
             "push": notify.push_enabled(cfg),
+            "stt": cfg["stt"]["where"],
             "quiet_now": scheduler.in_quiet_hours(datetime.now(), cfg),
         }
 
@@ -198,6 +211,19 @@ def create_app(cfg: dict) -> FastAPI:
         return FileResponse(web / "index.html")
 
     app.mount("/", StaticFiles(directory=web), name="web")
+    return app
+
+
+def app_from_env() -> FastAPI:
+    """Entry point for a hosted deployment: `uvicorn phantom.server:app_from_env --factory`.
+
+    Everything is configured through the environment there — see ENV_OVERRIDES.
+    """
+    import os
+
+    cfg = config.load()
+    app = create_app(cfg)
+    app.state.click_url = os.environ.get("PHANTOM_PUBLIC_URL", "")
     return app
 
 

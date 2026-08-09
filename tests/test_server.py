@@ -5,6 +5,7 @@ The Claude call is stubbed, so these run offline and cost nothing.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import tempfile
 import unittest
@@ -90,6 +91,14 @@ class ServerTests(unittest.TestCase):
 
         self.assertTrue(payload["ok"])
         self.assertFalse(payload["push"])
+        self.assertEqual(payload["stt"], "phone")
+
+    def test_liveness_check_needs_no_token(self):
+        """The host platform pings this; it must not need a secret."""
+        response = self.client.get("/healthz")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
 
     # --- acting ---
 
@@ -172,6 +181,36 @@ class ServerTests(unittest.TestCase):
         with patch.object(extract, "extract", side_effect=ValueError("something else broke")):
             with self.assertRaises(ValueError):
                 self.client.post("/api/capture", headers=self.auth, json={"text": "hi"})
+
+    # --- the reminder loop ---
+
+    def test_a_tick_surfaces_a_due_item_from_a_worker_thread(self):
+        """The loop runs its tick off the event loop, where a shared SQLite
+        connection would be rejected. This is that path, end to end."""
+        item_id = self._seed(remind_at=datetime.now() - timedelta(minutes=1))
+        app = server.create_app(self.cfg)
+
+        with patch("phantom.notify.announce") as announced:
+            surfaced = asyncio.run(asyncio.to_thread(app.state.tick, ""))
+
+        self.assertEqual([i.id for i in surfaced], [item_id])
+        announced.assert_called_once()
+
+        conn = db.connect()
+        try:
+            self.assertIsNotNone(db.get_item(conn, item_id).last_surfaced_at)
+        finally:
+            conn.close()
+
+    def test_a_tick_stays_quiet_when_nothing_is_due(self):
+        self._seed(remind_at=datetime.now() + timedelta(hours=5))
+        app = server.create_app(self.cfg)
+
+        with patch("phantom.notify.announce") as announced:
+            surfaced = asyncio.run(asyncio.to_thread(app.state.tick, ""))
+
+        self.assertEqual(surfaced, [])
+        announced.assert_not_called()
 
     def test_audio_upload_rejects_an_unknown_format(self):
         response = self.client.post(
