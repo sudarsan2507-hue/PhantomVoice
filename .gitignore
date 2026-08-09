@@ -3,6 +3,8 @@
 # database, pairing token, recordings
 data/
 config.toml
+# API keys — .env.example is the committed template
+.env
 *.wav
 
 # Python

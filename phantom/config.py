@@ -7,7 +7,8 @@ import tomllib
 from pathlib import Path
 
 DEFAULTS: dict = {
-    "model": {"name": "claude-opus-5", "effort": "low"},
+    # provider: "anthropic" or "groq". Leave name empty for the provider's default.
+    "model": {"provider": "anthropic", "name": "", "effort": "low"},
     # where: "phone" lets the browser transcribe and send text; "server" uploads
     # audio for Whisper to handle here. The phone falls back to "server" on its own
     # if its browser has no speech recognition.
@@ -32,6 +33,38 @@ DEFAULTS: dict = {
 
 def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """A small KEY=value reader. Enough for a .env, with no dependency.
+
+    Blank lines and `#` comments are skipped, `export ` prefixes are tolerated,
+    and surrounding quotes are stripped.
+    """
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip().removeprefix("export ").strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def load_env_file(path: Path | None = None) -> dict[str, str]:
+    """Read .env into the environment. A real environment variable always wins."""
+    path = path or project_root() / ".env"
+    if not path.exists():
+        return {}
+    values = parse_env_file(path.read_text(encoding="utf-8"))
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
+    return values
 
 
 def data_dir() -> Path:
@@ -81,6 +114,7 @@ def token() -> str:
 # Settings a hosted deployment has to set without a config file to edit.
 ENV_OVERRIDES: dict[str, tuple[str, str, type]] = {
     "PHANTOM_PORT": ("server", "port", int),
+    "PHANTOM_PROVIDER": ("model", "provider", str),
     "PHANTOM_MODEL": ("model", "name", str),
     "PHANTOM_NTFY_TOPIC": ("notify", "ntfy_topic", str),
     "PHANTOM_NTFY_SERVER": ("notify", "ntfy_server", str),
@@ -106,7 +140,8 @@ def apply_env(cfg: dict, environ: dict | None = None) -> dict:
 
 
 def load(path: Path | None = None) -> dict:
-    """DEFAULTS, then config.toml if present, then the environment."""
+    """DEFAULTS, then config.toml if present, then .env, then the environment."""
+    load_env_file()
     cfg = {section: dict(values) for section, values in DEFAULTS.items()}
     path = path or project_root() / "config.toml"
     if path.exists():
