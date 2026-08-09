@@ -62,7 +62,9 @@ Rules:
 - One item per distinct commitment. An utterance may hold zero, one, or several.
 - Resolve relative time against the current time given below. "tomorrow evening" is a real timestamp; produce it.
 - kind: `deadline` for anything with a hard submission or exam date, `call` for a promise to contact a person, `task` for other to-dos, `idea` for a thought worth keeping with nothing to do, `note` for context worth storing that fits nothing else.
-- remind_at: when the user should be told, not when the thing is due. For a deadline, remind a day ahead and again the morning of. Pick the single most useful moment. For an idea or note, leave it empty — those are recalled on demand, not announced.
+- One commitment is one item with one remind_at. Never emit the same commitment twice to give it two reminder times.
+- remind_at: when the user should be told, not when the thing is due. Choose the single most useful moment — for a deadline that is usually the evening before, while there is still time to act. For an idea or note, leave it empty; those are recalled on demand, not announced.
+- Keep remind_at outside the user's quiet hours, given below. A reminder inside them is held until they end, which may be too late to be useful.
 - If the user is only thinking out loud with no commitment, return an empty items list and say so in the reply.
 - Do not invent detail the user did not give. Unknown time is an empty string, not a guess.
 - confidence below 0.5 means you suspect this is chatter rather than a commitment.
@@ -158,9 +160,11 @@ def _require_key(provider: str) -> str:
     return key
 
 
-def _context(transcript: str, now: datetime) -> str:
+def _context(transcript: str, cfg: dict, now: datetime) -> str:
+    quiet = cfg.get("reminders", {})
     return (
-        f"Current local time: {now:%Y-%m-%d %H:%M} ({now:%A}).\n\n"
+        f"Current local time: {now:%Y-%m-%d %H:%M} ({now:%A}).\n"
+        f"Quiet hours: {quiet.get('quiet_start', '23:00')} to {quiet.get('quiet_end', '07:00')}.\n\n"
         f"Utterance:\n{transcript}"
     )
 
@@ -178,7 +182,7 @@ def _call_anthropic(transcript: str, cfg: dict, now: datetime) -> str:
             "effort": cfg["model"]["effort"],
             "format": {"type": "json_schema", "schema": SCHEMA},
         },
-        messages=[{"role": "user", "content": _context(transcript, now)}],
+        messages=[{"role": "user", "content": _context(transcript, cfg, now)}],
     )
     if response.stop_reason == "refusal":
         raise ExtractionRefused(
@@ -204,7 +208,7 @@ def _call_groq(transcript: str, cfg: dict, now: datetime) -> str:
         response_format={"type": "json_object"},
         messages=[
             {"role": "system", "content": system},
-            {"role": "user", "content": _context(transcript, now)},
+            {"role": "user", "content": _context(transcript, cfg, now)},
         ],
     )
     return response.choices[0].message.content or ""
